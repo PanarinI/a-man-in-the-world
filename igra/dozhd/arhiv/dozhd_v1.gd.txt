@@ -1,0 +1,425 @@
+extends Node2D
+## «Остров, где шёл дождь» — живая сцена (сказка, глава 4; план, шаг 4; 11.10.2026).
+## Игрок — огонёк (курсор мыши). Забота о Фотоне — без щелчков, одним присутствием:
+##  • звёздный дождь гасит Фотона: каждая капля, попавшая в него, отнимает тепло; холодно — дрожит, сжимается;
+##  • огонёк над головой укрывает: капли рядом с ним тают искрой;
+##  • Фотон пока никому не верит. Огонёк, который побудет рядом спокойно, — ему чуть ближе;
+##  • показать укрытие: огонёк под сиденьем стула. Фотон заметит и пойдёт за ним — первый раз пойдёт; чем больше
+##    доверия, тем раньше. Пока огонёк показывает дорогу, Фотон стоит под дождём один — это цена;
+##  • под стулом тепло: его свет упирается в дерево, дождь глохнет; реплика;
+##  • огонёк подсаживается ближе и замирает — Фотон смеётся. Дождь стихает.
+## Фон — генератор по образцу автора (dizajn/raskadrovka/04-dozhd.png); дождь, свет и Фотон — кодом.
+## Звук — дорожки из принятого эскиза (tools/zvuk_stemy.py). R — сначала.
+
+const W := 1440.0
+const H := 832.0
+const POL_Y := 724.0                      # где стоят ноги
+const SIDENE := Vector2(250.0, 688.0)     # сиденье по x: капли над ним кончаются
+const SIDENE_Y := 318.0
+const UKRYTIE := Rect2(275.0, 385.0, 380.0, 345.0)   # под сиденьем
+const MESTO_POD := 528.0
+const START_X := 1085.0
+const R_SHCHIT := 66.0                    # радиус, в котором капли тают у огонька
+const KUKLA_NOGI := Vector2(25.2, 179.6)     # точка опоры в foton.png (tools/foton_kukla.py)
+const KUKLA_GOLOVA := Vector2(6.1, -152.8)   # центр головы относительно ног
+const R_GOLOVY := 22.0
+const STROKA_1 := "Бескрайний космос, и я…"
+const STROKA_2 := "под стулом."
+
+enum Shag { DOZHD, IDET, POD, REPLIKA, BLIZHE, KONEC }
+
+var shag: int = Shag.DOZHD
+var t_shag := 0.0
+var vremya := 0.0
+var teplo := 1.0
+var doverie := 0.0
+var foton_x := START_X
+var faza := 0.0
+var vzdrog := 0.0
+var zametil := 0.0                       # 0..1: смотрит на огонёк в укрытии
+var ogonek := Vector2(980.0, 260.0)
+var mysh := Vector2(980.0, 260.0)
+var skorost := 0.0
+var v_ukrytii := 0.0
+var blizko := 0.0
+var plotnost := 1.0
+var zakryt := 0.0                        # 0 — снаружи, 1 — под стулом (для звука и света)
+var teplo_pod := 0.0                     # тёплый свет на дереве
+var pechat := 0.0                        # сколько букв реплики показано
+var pokazano_bukv := 0
+const GOLOS_NOTY := [1.0, 1.122, 1.26, 1.335, 1.5]   # голос — ноты той же семьи, что гул
+var kapli: Array = []                    # [x, y, v, dlina, konec_y]
+var iskry: Array = []                    # [pozicija, vozrast, teplaja]
+var poslednij_udar := -1.0
+var poslednyaya_iskra := -1.0
+var poslednij_shag_znak := 1.0
+var rezkij := -1.0
+
+var sloj_teplo: Sloj
+var kukla: Sprite2D
+var sloj_svet: Sloj
+var sloj_dozhd: Sloj
+var sloj_yadra: Sloj
+var replika: Label
+var nazvanie: Label
+var tex_svet: GradientTexture2D
+
+var z_pustota: AudioStreamPlayer
+var z_snaruzhi: AudioStreamPlayer
+var z_vnutri: AudioStreamPlayer
+var z_gul: AudioStreamPlayer
+var z_terc: AudioStreamPlayer
+var z_razovye := {}                      # имя → [плееры]
+var z_nomer := {}
+
+
+class Sloj:
+	extends Node2D
+	var risovat: Callable
+
+	func _draw() -> void:
+		risovat.call(self)
+
+
+func _ready() -> void:
+	randomize()
+	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+	var fon := Sprite2D.new()
+	fon.texture = load("res://dozhd/fon.png")
+	fon.centered = false
+	add_child(fon)
+	tex_svet = _svet_tex()
+	var add := CanvasItemMaterial.new()
+	add.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	sloj_teplo = _sloj(_risovat_teplo, add)
+	kukla = Sprite2D.new()
+	kukla.texture = load("res://dozhd/foton.png")
+	kukla.centered = false
+	kukla.offset = -KUKLA_NOGI
+	add_child(kukla)
+	sloj_svet = _sloj(_risovat_svet, add)
+	sloj_dozhd = _sloj(_risovat_dozhd, null)
+	sloj_yadra = _sloj(_risovat_yadra, null)
+	var shrift := SystemFont.new()
+	shrift.font_names = PackedStringArray(["Georgia", "Times New Roman"])
+	shrift.font_italic = true
+	replika = _nadpis(shrift, 30, Vector2(MESTO_POD - 230.0, POL_Y - 300.0), 460.0)
+	nazvanie = _nadpis(shrift, 26, Vector2(0.0, H - 70.0), W)
+	nazvanie.text = "Остров, где шёл дождь\nR — сначала"
+	nazvanie.modulate.a = 0.0
+	z_pustota = _petlya("pustota")
+	z_snaruzhi = _petlya("dozhd_snaruzhi")
+	z_vnutri = _petlya("dozhd_vnutri")
+	z_gul = _petlya("gul")
+	z_terc = _petlya("gul_terc")
+	for imya in ["shag", "udar", "iskra", "smeh", "golos"]:
+		var pl: Array = []
+		for _i in 4:
+			var p := AudioStreamPlayer.new()
+			p.stream = load("res://dozhd/zvuk/%s.wav" % imya)
+			add_child(p)
+			pl.append(p)
+		z_razovye[imya] = pl
+		z_nomer[imya] = 0
+	_zvuk(0.0)
+
+
+func _sloj(f: Callable, mat: Material) -> Sloj:
+	var s := Sloj.new()
+	s.risovat = f
+	if mat:
+		s.material = mat
+	add_child(s)
+	return s
+
+
+func _nadpis(shrift: Font, razmer: int, poz: Vector2, shirina: float) -> Label:
+	var l := Label.new()
+	l.add_theme_font_override("font", shrift)
+	l.add_theme_font_size_override("font_size", razmer)
+	l.add_theme_color_override("font_color", Color(0.94, 0.91, 0.85))
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.position = poz
+	l.size = Vector2(shirina, 80.0)
+	add_child(l)
+	return l
+
+
+func _svet_tex() -> GradientTexture2D:
+	var g := Gradient.new()
+	g.set_color(0, Color(1, 1, 1, 1))
+	g.set_color(1, Color(1, 1, 1, 0))
+	g.add_point(0.35, Color(1, 1, 1, 0.45))
+	var tx := GradientTexture2D.new()
+	tx.gradient = g
+	tx.fill = GradientTexture2D.FILL_RADIAL
+	tx.fill_from = Vector2(0.5, 0.5)
+	tx.fill_to = Vector2(1.0, 0.5)
+	tx.width = 256
+	tx.height = 256
+	return tx
+
+
+func _petlya(imya: String) -> AudioStreamPlayer:
+	var s: AudioStreamWAV = load("res://dozhd/zvuk/%s.wav" % imya)
+	s.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	s.loop_begin = 0
+	s.loop_end = int(s.get_length() * s.mix_rate)
+	var p := AudioStreamPlayer.new()
+	p.stream = s
+	add_child(p)
+	p.play()
+	return p
+
+
+func _razovyj(imya: String, db: float, vysota := 1.0) -> void:
+	var pl: Array = z_razovye[imya]
+	var i: int = z_nomer[imya]
+	var p: AudioStreamPlayer = pl[i]
+	p.volume_db = db
+	p.pitch_scale = vysota
+	p.play()
+	z_nomer[imya] = (i + 1) % pl.size()
+
+
+func _unhandled_input(e: InputEvent) -> void:
+	if e is InputEventMouseMotion:
+		var m := make_input_local(e) as InputEventMouseMotion
+		mysh = m.position
+	elif e is InputEventKey:
+		var k := e as InputEventKey
+		if k.pressed and k.keycode == KEY_R:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+			get_tree().reload_current_scene()
+
+
+func golova() -> Vector2:
+	return kukla.position + (KUKLA_GOLOVA * kukla.scale).rotated(kukla.rotation)
+
+
+func _kukla() -> void:
+	# бумажная кукла: качается на ходу, сжимается от холода, подпрыгивает от смеха
+	var szhat := clampf((0.34 - teplo) / 0.2, 0.0, 1.0) * (1.0 - zakryt)
+	var hop := 0.0
+	if shag == Shag.KONEC and t_shag < 1.2:
+		hop = absf(sin(t_shag * 9.0)) * 12.0 * (1.2 - t_shag)
+	var idet := shag == Shag.IDET
+	var bob := absf(sin(faza)) * 4.0 if idet else 0.0
+	kukla.position = Vector2(foton_x + _drozh(), POL_Y - hop - bob)
+	kukla.rotation = sin(faza) * 0.05 if idet else sin(vremya * 31.0) * vzdrog * 0.04
+	kukla.scale = Vector2(1.0 + 0.06 * szhat, 1.0 - 0.12 * szhat)
+
+
+func _drozh() -> float:
+	var kholod := clampf(1.0 - teplo, 0.0, 1.0) * (1.0 - zakryt)
+	return sin(vremya * 47.0) * 2.2 * kholod * kholod + sin(vremya * 31.0) * vzdrog * 6.0
+
+
+func _process(dt: float) -> void:
+	vremya += dt
+	t_shag += dt
+	vzdrog = maxf(0.0, vzdrog - dt * 2.5)
+	var staryj := ogonek
+	ogonek = ogonek.lerp(mysh, 1.0 - exp(-dt * 9.0))
+	skorost = lerpf(skorost, ogonek.distance_to(staryj) / maxf(dt, 0.001), 1.0 - exp(-dt * 8.0))
+	_dozhd(dt)
+	_doverie(dt)
+	_shagi(dt)
+	_iskry_vozrast(dt)
+	_zvuk(dt)
+	_kukla()
+	for s in [sloj_teplo, sloj_svet, sloj_dozhd, sloj_yadra]:
+		s.queue_redraw()
+
+
+func _doverie(dt: float) -> void:
+	var d := ogonek.distance_to(golova())
+	if d < 170.0 and skorost < 450.0:
+		doverie = minf(1.0, doverie + 0.07 * dt)
+	if d < 170.0 and skorost > 1700.0 and vremya - rezkij > 0.6:
+		rezkij = vremya
+		doverie = maxf(0.0, doverie - 0.12)
+		vzdrog = 1.0
+
+
+func _shagi(dt: float) -> void:
+	match shag:
+		Shag.DOZHD:
+			if UKRYTIE.has_point(ogonek):
+				v_ukrytii += dt
+			else:
+				v_ukrytii = 0.0
+			zametil = move_toward(zametil, 1.0 if v_ukrytii > 0.8 else 0.0, dt * 1.5)
+			var zhdat := lerpf(5.0, 0.8, doverie) + (1.0 - teplo) * 1.0
+			if v_ukrytii > 0.8 + zhdat:
+				_na(Shag.IDET)
+		Shag.IDET:
+			foton_x -= (48.0 + 30.0 * teplo) * dt
+			faza += dt * (7.0 + 3.0 * teplo)
+			var znak := signf(sin(faza))
+			if znak != poslednij_shag_znak:
+				poslednij_shag_znak = znak
+				_razovyj("shag", -14.0)
+			if foton_x <= MESTO_POD:
+				foton_x = MESTO_POD
+				faza = 0.0
+				_na(Shag.POD)
+		Shag.POD:
+			teplo = minf(1.0, teplo + 0.22 * dt)
+			if t_shag > 3.2:
+				_na(Shag.REPLIKA)
+		Shag.REPLIKA:
+			teplo = minf(1.0, teplo + 0.22 * dt)
+			pechat += dt * 16.0
+			var n1 := STROKA_1.length()
+			var pokaz := ""
+			if pechat <= n1:
+				pokaz = STROKA_1.substr(0, int(pechat))
+			else:
+				var posle := pechat - n1 - 0.9 * 16.0          # пауза перед «под стулом»
+				pokaz = STROKA_1 + ("\n" + STROKA_2.substr(0, int(maxf(0.0, posle))) if posle > 0.0 else "")
+				if posle >= STROKA_2.length() + 12.0:
+					_na(Shag.BLIZHE)
+			if pokaz.length() > pokazano_bukv:
+				var b := pokaz[pokaz.length() - 1]
+				if not b in [" ", "\n", "…", ".", ","]:
+					var nota: float = GOLOS_NOTY[b.unicode_at(0) % GOLOS_NOTY.size()]
+					_razovyj("golos", -3.0, nota * randf_range(0.98, 1.02))
+				pokazano_bukv = pokaz.length()
+			replika.text = pokaz
+		Shag.BLIZHE:
+			var d := ogonek.distance_to(golova())
+			if d < 75.0 and skorost < 80.0:
+				blizko += dt
+			else:
+				blizko = maxf(0.0, blizko - dt * 0.5)
+			if blizko > 1.3:
+				_razovyj("smeh", -6.0)
+				_na(Shag.KONEC)
+		Shag.KONEC:
+			plotnost = move_toward(plotnost, 0.35, dt * 0.15)
+			if t_shag > 2.5:
+				nazvanie.modulate.a = move_toward(nazvanie.modulate.a, 0.85, dt * 0.4)
+	if shag >= Shag.POD:
+		zakryt = move_toward(zakryt, 1.0, dt / 2.0)
+		teplo_pod = move_toward(teplo_pod, 1.0, dt / 2.5)
+	if shag >= Shag.BLIZHE:
+		replika.modulate.a = move_toward(replika.modulate.a, 0.0 if shag == Shag.KONEC and t_shag > 3.0 else 1.0, dt * 0.5)
+
+
+func _na(s: int) -> void:
+	shag = s
+	t_shag = 0.0
+
+
+func _dozhd(dt: float) -> void:
+	var nado := 230.0 * plotnost * dt
+	while nado > 0.0:
+		if randf() < nado:
+			kapli.append([randf_range(-20.0, W + 20.0), randf_range(-90.0, -10.0), randf_range(950.0, 1350.0),
+					randf_range(28.0, 64.0), randf_range(690.0, 830.0)])
+		nado -= 1.0
+	var g := golova()
+	var ostalis: Array = []
+	for k in kapli:
+		var x: float = k[0]
+		var y: float = k[1] + float(k[2]) * dt
+		k[1] = y
+		var p := Vector2(x, y)
+		if p.distance_to(ogonek) < R_SHCHIT:                      # тает у огонька
+			iskry.append([p, 0.0, true])
+			if vremya - poslednyaya_iskra > 0.12:
+				poslednyaya_iskra = vremya
+				_razovyj("iskra", -22.0)
+			continue
+		if x > SIDENE.x and x < SIDENE.y and y >= SIDENE_Y and y < SIDENE_Y + 40.0:   # бьёт в сиденье
+			continue
+		var v_foton := p.distance_to(g) < R_GOLOVY + 4.0 or (absf(x - foton_x) < 24.0 and y > g.y + 20.0 and y < POL_Y - 10.0)
+		if v_foton and zakryt < 0.5:
+			teplo = maxf(0.12, teplo - 0.0065)
+			vzdrog = maxf(vzdrog, 0.35)
+			iskry.append([p, 0.0, false])
+			if vremya - poslednij_udar > 0.2:
+				poslednij_udar = vremya
+				_razovyj("udar", -16.0)
+			continue
+		if y >= float(k[4]):
+			continue
+		ostalis.append(k)
+	kapli = ostalis
+
+
+func _iskry_vozrast(dt: float) -> void:
+	var ost: Array = []
+	for s in iskry:
+		s[1] = float(s[1]) + dt
+		if s[1] < 0.35:
+			ost.append(s)
+	iskry = ost
+
+
+func _zvuk(_dt: float) -> void:
+	var lin := func(v: float) -> float: return linear_to_db(maxf(v, 0.0005))
+	z_pustota.volume_db = lin.call(0.85 - 0.5 * zakryt) - 3.0
+	z_snaruzhi.volume_db = lin.call((1.0 - 0.92 * zakryt) * plotnost)
+	z_vnutri.volume_db = lin.call(zakryt * plotnost)
+	var kholod := clampf(1.0 - teplo, 0.0, 1.0) * (1.0 - zakryt)
+	var gul := (0.25 + 0.75 * teplo) * (1.0 + 0.3 * sin(vremya * TAU * 5.5) * kholod)
+	z_gul.volume_db = lin.call(gul) - 2.0
+	z_terc.volume_db = lin.call(zakryt * clampf((teplo - 0.6) / 0.4, 0.0, 1.0))
+
+
+# ── рисование ────────────────────────────────────────────────────────────────
+
+func _svet(s: CanvasItem, c: Vector2, r: float, cvet: Color) -> void:
+	s.draw_texture_rect(tex_svet, Rect2(c - Vector2(r, r), Vector2(r, r) * 2.0), false, cvet)
+
+
+func _risovat_teplo(s: CanvasItem) -> void:
+	# его свет, упёршийся в дерево: под сиденьем и на ножках
+	var a := teplo_pod * (0.55 + 0.45 * teplo)
+	if a > 0.01:
+		s.draw_set_transform(Vector2(470.0, 352.0), 0.0, Vector2(1.9, 0.28))
+		_svet(s, Vector2.ZERO, 130.0, Color(1.0, 0.62, 0.28, 0.75 * a))
+		s.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		_svet(s, Vector2(MESTO_POD, POL_Y - 110.0), 250.0, Color(1.0, 0.55, 0.22, 0.32 * a))
+		_svet(s, Vector2(MESTO_POD, POL_Y + 5.0), 150.0, Color(1.0, 0.6, 0.25, 0.4 * a))
+	# намёк: под сиденьем чуть теплее, когда огонёк рядом или когда долго ничего не происходит
+	if shag == Shag.DOZHD:
+		var blizko_k := clampf(1.0 - ogonek.distance_to(Vector2(MESTO_POD, 560.0)) / 420.0, 0.0, 1.0)
+		var namek := clampf((vremya - 22.0) / 6.0, 0.0, 1.0) * (0.5 + 0.5 * sin(vremya * 2.0))
+		var h := maxf(blizko_k * 0.6, namek) * 0.22
+		if h > 0.01:
+			_svet(s, Vector2(MESTO_POD, 470.0), 170.0, Color(1.0, 0.6, 0.3, h))
+
+
+func _risovat_svet(s: CanvasItem) -> void:
+	var g := golova()
+	var smeh := 0.0
+	if shag == Shag.KONEC and t_shag < 2.0:
+		smeh = (2.0 - t_shag) * 0.25 * (0.5 + 0.5 * sin(t_shag * 14.0))
+	var sila := 0.35 + 0.65 * teplo + 0.12 * zametil + smeh
+	_svet(s, g, 70.0 + 70.0 * sila, Color(1.0, 0.86, 0.62, 0.5 * sila))
+	_svet(s, g, 34.0 + 10.0 * sila, Color(1.0, 0.95, 0.85, 0.6 * sila))
+	# огонёк
+	_svet(s, ogonek, 46.0, Color(1.0, 0.86, 0.58, 0.45))
+	# искры
+	for i in iskry:
+		var v: float = i[1]
+		var cv := Color(1.0, 0.8, 0.5, 0.7 * (1.0 - v / 0.35)) if i[2] else Color(0.8, 0.9, 1.0, 0.8 * (1.0 - v / 0.35))
+		_svet(s, i[0], 10.0 + v * 30.0, cv)
+
+
+func _risovat_dozhd(s: CanvasItem) -> void:
+	for k in kapli:
+		var x: float = k[0]
+		var y: float = k[1]
+		s.draw_line(Vector2(x, y - float(k[3])), Vector2(x, y), Color(0.86, 0.9, 1.0, 0.62), 1.7, true)
+
+
+func _risovat_yadra(s: CanvasItem) -> void:
+	var g := golova()
+	var r := R_GOLOVY * (0.85 + 0.15 * teplo) * kukla.scale.y
+	s.draw_circle(g, r, Color(0.98, 0.95, 0.88, 0.6 + 0.4 * teplo), true, -1.0, true)
+	s.draw_circle(ogonek, 5.0, Color(1.0, 0.96, 0.86, 0.95), true, -1.0, true)

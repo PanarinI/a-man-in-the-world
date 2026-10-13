@@ -6,20 +6,20 @@ config_version=5
 [application]
 
 config/name="A man in the world"
-run/main_scene="res://scena2_igra.tscn"
+run/main_scene="res://igrushka/igrushka.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [display]
 
-window/size/viewport_width=480
-window/size/viewport_height=280
-window/size/window_width_override=1440
-window/size/window_height_override=840
-window/stretch/mode="viewport"
+window/size/viewport_width=1440
+window/size/viewport_height=832
+window/size/window_width_override=1280
+window/size/window_height_override=740
+window/stretch/mode="canvas_items"
 window/stretch/aspect="keep"
 
 [rendering]
 
-textures/canvas_textures/default_texture_filter=0
+textures/canvas_textures/default_texture_filter=1
 renderer/rendering_method="gl_compatibility"
 renderer/rendering_method.mobile="gl_compatibility"
